@@ -59,10 +59,13 @@ export function AuthPage({ isSignin }: { isSignin: boolean }) {
           router.push("/signin");
         }
       }
-    } catch (err: any) {
+    } catch (err) {
       console.error(err);
+      const message = axios.isAxiosError(err)
+        ? (err.response?.data as { message?: string } | undefined)?.message
+        : undefined;
       setError(
-        err.response?.data?.message ||
+        message ||
           "An error occurred. Please verify your credentials or server connection."
       );
     } finally {
@@ -211,6 +214,12 @@ export function AuthPage({ isSignin }: { isSignin: boolean }) {
               {isSignin ? "Sign up free" : "Sign in instead"}
             </Link>
           </p>
+          <Link
+            href="/canvas"
+            className="mt-4 inline-block text-zinc-500 hover:text-zinc-300 text-xs font-medium transition-colors"
+          >
+            Continue without an account →
+          </Link>
         </div>
       </div>
     </div>

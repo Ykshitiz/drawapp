@@ -70,9 +70,12 @@ export default function Dashboard() {
       } else {
         setError(res.data.message || "Failed to create room.");
       }
-    } catch (err: any) {
+    } catch (err) {
       console.error(err);
-      setError(err.response?.data?.message || "Error creating room. Name might already be taken.");
+      const message = axios.isAxiosError(err)
+        ? (err.response?.data as { message?: string } | undefined)?.message
+        : undefined;
+      setError(message || "Error creating room. Name might already be taken.");
     } finally {
       setCreateLoading(false);
     }
@@ -94,9 +97,12 @@ export default function Dashboard() {
       } else {
         setError("Room not found. Check the room code.");
       }
-    } catch (err: any) {
+    } catch (err) {
       console.error(err);
-      setError(err.response?.data?.message || "Room not found.");
+      const message = axios.isAxiosError(err)
+        ? (err.response?.data as { message?: string } | undefined)?.message
+        : undefined;
+      setError(message || "Room not found.");
     } finally {
       setJoinLoading(false);
     }
@@ -169,7 +175,7 @@ export default function Dashboard() {
                 </div>
                 <h3 className="text-lg font-semibold text-white">No active canvases</h3>
                 <p className="text-zinc-400 text-sm max-w-sm mt-1">
-                  You haven't created any rooms yet. Use the dashboard panel to launch your first collaborative room.
+                  You haven&apos;t created any rooms yet. Use the dashboard panel to launch your first collaborative room.
                 </p>
               </div>
             ) : (

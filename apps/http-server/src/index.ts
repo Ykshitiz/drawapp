@@ -79,6 +79,11 @@ app.post("/signin", async (req, res) => {
   });
 });
 
+app.get("/me", middleware, (req, res) => {
+  //@ts-ignore
+  res.json({ userId: req.userId });
+});
+
 app.post("/room", middleware, async (req, res) => {
   const pasredData = CreateRoomSchema.safeParse(req.body);
   if (!pasredData.success) {
@@ -129,9 +134,14 @@ app.get("/rooms", middleware, async (req, res) => {
 });
 
 app.get("/chats/:roomId", async (req, res) => {
-  
   try {
     const roomId = Number(req.params.roomId);
+
+    // Guest canvases use non-numeric room ids and are never persisted.
+    if (!Number.isInteger(roomId)) {
+      return res.json({ messages: [] });
+    }
+
     const messages = await prismaClient.chat.findMany({
       where: {
         roomId: roomId,

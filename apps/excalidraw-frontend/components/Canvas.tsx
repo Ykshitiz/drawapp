@@ -17,6 +17,7 @@ import {
   Share2,
   Home,
   Check,
+  LogIn,
 } from "lucide-react";
 import { Game } from "@/draw/Game";
 import { useRouter } from "next/navigation";
@@ -26,9 +27,11 @@ export type Tool = "hand" | "pencil" | "line" | "rect" | "circle" | "arrow" | "t
 export function Canvas({
   roomId,
   socket,
+  isGuest = false,
 }: {
   roomId: string;
   socket: WebSocket;
+  isGuest?: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [game, setGame] = useState<Game | null>(null);
@@ -39,6 +42,9 @@ export function Canvas({
   const [zoom, setZoom] = useState(100);
   const [copied, setCopied] = useState(false);
   const router = useRouter();
+
+  // Guest rooms use a non-numeric id and live only in the browser.
+  const isEphemeral = !/^\d+$/.test(roomId);
 
   // Color Palette Constants
   const colors = [
@@ -88,14 +94,14 @@ export function Canvas({
   // Instantiate Game engine on mount
   useEffect(() => {
     if (canvasRef.current) {
-      const g = new Game(canvasRef.current, roomId, socket);
+      const g = new Game(canvasRef.current, roomId, socket, isGuest);
       setGame(g);
 
       return () => {
         g.destory();
       };
     }
-  }, [canvasRef, roomId, socket]);
+  }, [canvasRef, roomId, socket, isGuest]);
 
   const handleShare = () => {
     const link = window.location.href;
@@ -144,10 +150,51 @@ export function Canvas({
         <div className="px-4 py-2.5 bg-zinc-900/80 border border-zinc-800/80 backdrop-blur-md rounded-2xl flex items-center gap-2 shadow-xl">
           <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></div>
           <span className="text-white text-xs font-semibold tracking-wide font-sans">
-            Collaborative Room: #{roomId}
+            {isEphemeral ? "Live Canvas" : "Collaborative Room"}: #{roomId}
           </span>
         </div>
       </div>
+
+      {/* Guest / temporary canvas notice */}
+      {isGuest ? (
+        <div className="absolute top-16 right-4 z-20 w-64">
+          <div className="p-3.5 bg-amber-500/10 border border-amber-500/25 backdrop-blur-md rounded-2xl shadow-xl flex flex-col gap-1.5">
+            <span className="text-amber-300 text-xs font-bold uppercase tracking-wider">
+              Guest mode
+            </span>
+            <span className="text-amber-100/70 text-[11px] leading-relaxed">
+              You can draw freely. Your work is kept in this browser only and is
+              not saved to the database.
+            </span>
+            <button
+              onClick={() => router.push("/signin")}
+              className="mt-1 flex items-center gap-1.5 text-indigo-400 hover:text-indigo-300 text-[11px] font-semibold transition-colors cursor-pointer"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              Sign in to save your work
+            </button>
+          </div>
+        </div>
+      ) : isEphemeral ? (
+        <div className="absolute top-16 right-4 z-20 w-64">
+          <div className="p-3.5 bg-sky-500/10 border border-sky-500/25 backdrop-blur-md rounded-2xl shadow-xl flex flex-col gap-1.5">
+            <span className="text-sky-300 text-xs font-bold uppercase tracking-wider">
+              Temporary canvas
+            </span>
+            <span className="text-sky-100/70 text-[11px] leading-relaxed">
+              This quick canvas is saved in your browser, not your workspace.
+              Create a room to store it in the database.
+            </span>
+            <button
+              onClick={() => router.push("/dashboard")}
+              className="mt-1 flex items-center gap-1.5 text-indigo-400 hover:text-indigo-300 text-[11px] font-semibold transition-colors cursor-pointer"
+            >
+              <Home className="w-3.5 h-3.5" />
+              Go to your workspace
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {/* Floating Header Toolbar */}
       <div className="absolute top-4 left-1/2 -translate-x-1/2 z-20">
@@ -212,14 +259,14 @@ export function Canvas({
           ) : (
             <>
               <Share2 className="w-4 h-4 text-indigo-400" />
-              Share Room
+              {isEphemeral ? "Copy Live Link" : "Share Room"}
             </>
           )}
         </button>
         <button
-          onClick={() => router.push("/dashboard")}
+          onClick={() => router.push(isGuest ? "/" : "/dashboard")}
           className="p-2 bg-zinc-900/85 hover:bg-zinc-800 border border-zinc-800/80 backdrop-blur-md rounded-xl text-white transition-all shadow-md active:scale-95 cursor-pointer"
-          title="Return to Dashboard"
+          title={isGuest ? "Back to Home" : "Return to Dashboard"}
         >
           <Home className="w-4 h-4 text-indigo-400" />
         </button>

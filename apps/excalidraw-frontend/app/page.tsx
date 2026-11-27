@@ -68,11 +68,11 @@ export default function Home() {
           </span>
         </h1>
         <p className="mt-6 text-zinc-400 text-lg sm:text-xl max-w-2xl mx-auto font-light leading-relaxed">
-          An Excalidraw-like collaborative workspace where you can draw shapes, highlight flows, write text, and work together in real-time. Fast, secure, and minimal.
+          An Excalidraw-like collaborative workspace where you can draw shapes, highlight flows, write text, and work together in real-time. Jump straight in — no account required.
         </p>
         <div className="mt-10 flex flex-col sm:flex-row gap-4 justify-center items-center">
           <Link
-            href={isLoggedIn ? "/dashboard" : "/signup"}
+            href="/canvas"
             className="w-full sm:w-auto px-8 py-3.5 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl transition-all text-base shadow-xl shadow-indigo-600/20 flex items-center justify-center gap-2"
           >
             Start Drawing Free
@@ -85,6 +85,9 @@ export default function Home() {
             Learn More
           </a>
         </div>
+        <p className="mt-4 text-zinc-500 text-xs sm:text-sm">
+          No sign-up needed. Sign in only when you want to save diagrams, create rooms, or manage your workspace.
+        </p>
       </section>
 
       {/* Interactive Mockup Preview */}

@@ -1,5 +1,6 @@
 import { WebSocket, WebSocketServer } from "ws";
-import jwt, { JwtPayload } from "jsonwebtoken";
+import jwt from "jsonwebtoken";
+import { randomUUID } from "crypto";
 import { JWT_SECRET } from "@repo/backend-common/config";
 import { prismaClient } from "@repo/db/client";
 
@@ -9,6 +10,7 @@ interface User {
   ws: WebSocket;
   rooms: string[];
   userId: string;
+  isGuest: boolean;
 }
 
 const users: User[] = [];
@@ -29,7 +31,23 @@ function checkUser(token: string): string | null {
   } catch (e) {
     return null;
   }
-  return null;
+}
+
+function isNumericRoom(roomId: string) {
+  return /^\d+$/.test(roomId);
+}
+
+function broadcast(roomId: string, payload: object, except?: WebSocket) {
+  const data = JSON.stringify(payload);
+  users.forEach((user) => {
+    if (
+      user.ws !== except &&
+      user.rooms.includes(roomId) &&
+      user.ws.readyState === WebSocket.OPEN
+    ) {
+      user.ws.send(data);
+    }
+  });
 }
 
 wss.on("connection", function connection(ws, request) {
@@ -37,23 +55,27 @@ wss.on("connection", function connection(ws, request) {
   if (!url) {
     return;
   }
-  const queryParams = new URLSearchParams(url.split("?")[1]);
+
+  const queryParams = new URLSearchParams(url.split("?")[1] ?? "");
   const token = queryParams.get("token") || "";
-  const userId = checkUser(token);
+  const decodedUserId = checkUser(token);
 
-  if (userId == null) {
-    ws.close();
-    return null;
-  }
+  // Anyone can connect. Guests get a temporary identity and are never
+  // persisted to the database, so their drawings stay ephemeral.
+  const isGuest = decodedUserId == null;
+  const userId = decodedUserId ?? `guest-${randomUUID()}`;
 
-  users.push({
+  const user: User = {
     userId,
     rooms: [],
     ws,
-  });
+    isGuest,
+  };
+
+  users.push(user);
 
   ws.on("message", async function message(data) {
-    let parsedData;
+    let parsedData: any;
     try {
       if (typeof data !== "string") {
         parsedData = JSON.parse(data.toString());
@@ -66,112 +88,115 @@ wss.on("connection", function connection(ws, request) {
     }
 
     if (parsedData.type === "join_room") {
-      const user = users.find((x) => x.ws === ws);
-      if (user && !user.rooms.includes(parsedData.roomId)) {
-        user.rooms.push(parsedData.roomId);  
+      const roomId = String(parsedData.roomId ?? "");
+      if (roomId && !user.rooms.includes(roomId)) {
+        user.rooms.push(roomId);
       }
+      return;
     }
 
     if (parsedData.type === "leave_room") {
-      const user = users.find((x) => x.ws === ws);
-      if (!user) {
-        return;
-      }
-      user.rooms = user.rooms.filter((x) => x !== parsedData.roomId && x !== parsedData.room);
+      const roomId = String(parsedData.roomId ?? "");
+      user.rooms = user.rooms.filter((x) => x !== roomId);
+      return;
     }
 
     if (parsedData.type === "chat") {
-      const roomId = parsedData.roomId;
-      const message = parsedData.message;
+      const roomId = String(parsedData.roomId ?? "");
+      const message = String(parsedData.message ?? "");
 
-      try {
-        await prismaClient.chat.create({
-          data: {
-            roomId: Number(roomId),
-            message,
-            userId,
-          },
-        });
-
-        users.forEach((user) => {
-          if (user.rooms.includes(roomId)) {
-            user.ws.send(
-              JSON.stringify({
-                type: "chat",
-                message: message,
-                roomId,
-              })
-            );
-          }
-        });
-      } catch (err) {
-        console.error("Error saving/broadcasting chat:", err);
+      // Only signed-in users editing a real database room are persisted.
+      // Guest rooms (non-numeric ids) and guest users stay in-memory only.
+      if (!user.isGuest && isNumericRoom(roomId)) {
+        try {
+          await prismaClient.chat.create({
+            data: {
+              roomId: Number(roomId),
+              message,
+              userId: user.userId,
+            },
+          });
+        } catch (err) {
+          console.error("Error saving chat:", err);
+        }
       }
+
+      // Broadcast even when persistence is skipped/failed so guests still
+      // get real-time collaboration.
+      broadcast(roomId, {
+        type: "chat",
+        message,
+        roomId,
+      });
+      return;
     }
 
     if (parsedData.type === "undo") {
-      const roomId = parsedData.roomId;
-      try {
-        const lastChat = await prismaClient.chat.findFirst({
-          where: {
-            roomId: Number(roomId),
-            userId,
-          },
-          orderBy: {
-            id: "desc",
-          },
-        });
+      const roomId = String(parsedData.roomId ?? "");
+      let shapeId: string | null = parsedData.shapeId ?? null;
 
-        if (lastChat) {
+      if (!user.isGuest && isNumericRoom(roomId)) {
+        try {
+          const lastChat = await prismaClient.chat.findFirst({
+            where: {
+              roomId: Number(roomId),
+              userId: user.userId,
+            },
+            orderBy: {
+              id: "desc",
+            },
+          });
+
+          if (!lastChat) {
+            return;
+          }
+
           await prismaClient.chat.delete({
             where: {
               id: lastChat.id,
             },
           });
 
-          let shapeId = null;
           try {
             const msgData = JSON.parse(lastChat.message);
-            shapeId = msgData.shape?.id;
+            shapeId = msgData.shape?.id ?? shapeId;
           } catch (e) {
-            // Ignore parse errors
+            // Ignore parse errors, fall back to client-provided shapeId
           }
-
-          users.forEach((user) => {
-            if (user.rooms.includes(roomId)) {
-              user.ws.send(
-                JSON.stringify({
-                  type: "undo",
-                  roomId,
-                  shapeId,
-                })
-              );
-            }
-          });
+        } catch (err) {
+          console.error("Error performing undo:", err);
+          return;
         }
-      } catch (err) {
-        console.error("Error performing undo:", err);
       }
+
+      // Guests send the id of their own last shape. Without an id there is
+      // nothing safe to remove, so ignore it.
+      if (!shapeId) {
+        return;
+      }
+
+      broadcast(roomId, {
+        type: "undo",
+        roomId,
+        shapeId,
+      });
+      return;
     }
 
     if (parsedData.type === "cursor") {
-      const roomId = parsedData.roomId;
-      const x = parsedData.x;
-      const y = parsedData.y;
+      const roomId = String(parsedData.roomId ?? "");
 
-      users.forEach((user) => {
-        if (user.ws !== ws && user.rooms.includes(roomId)) {
-          user.ws.send(
-            JSON.stringify({
-              type: "cursor",
-              userId,
-              x,
-              y,
-              roomId,
-            })
-          );
-        }
-      });
+      broadcast(
+        roomId,
+        {
+          type: "cursor",
+          userId: user.userId,
+          x: parsedData.x,
+          y: parsedData.y,
+          roomId,
+        },
+        ws
+      );
     }
   });
 

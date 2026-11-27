@@ -73,6 +73,15 @@ export class Game {
   private lastPanY = 0;
   private selectedTool: Tool = "rect";
 
+  // Persistence rules:
+  // - numeric room ids belong to a database-backed room
+  // - only signed-in users can persist to the database
+  // - guest rooms (non-numeric ids) are saved in localStorage instead
+  private isPersistentRoom: boolean;
+  private canPersist: boolean;
+  private storageKey: string;
+  private localShapeIds: string[] = [];
+
   // Canvas Viewport Transforms
   public scale: number = 1;
   public panOffset = { x: 0, y: 0 };
@@ -93,12 +102,20 @@ export class Game {
   private currentEndX = 0;
   private currentEndY = 0;
 
-  constructor(canvas: HTMLCanvasElement, roomId: string, socket: WebSocket) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    roomId: string,
+    socket: WebSocket,
+    isGuest: boolean = false
+  ) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d")!;
     this.existingShapes = [];
     this.roomId = roomId;
     this.socket = socket;
+    this.isPersistentRoom = /^\d+$/.test(roomId);
+    this.canPersist = !isGuest && this.isPersistentRoom;
+    this.storageKey = `drawapp:room:${roomId}`;
     this.clicked = false;
     this.init();
     this.initHandler();
@@ -120,11 +137,47 @@ export class Game {
   }
 
   async init() {
+    if (!this.isPersistentRoom) {
+      this.existingShapes = this.loadLocalShapes();
+      this.clearcanvas();
+      return;
+    }
+
     try {
       this.existingShapes = await getExistingShapes(this.roomId);
       this.clearcanvas();
     } catch (e) {
       console.error("Error initializing shapes:", e);
+    }
+  }
+
+  private loadLocalShapes(): Shape[] {
+    if (typeof window === "undefined") return [];
+    try {
+      const raw = window.localStorage.getItem(this.storageKey);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as Shape[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private persistLocal() {
+    if (this.isPersistentRoom || typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem(
+        this.storageKey,
+        JSON.stringify(this.existingShapes)
+      );
+    } catch {
+      // Storage can be unavailable (private mode, quota, etc.)
+    }
+  }
+
+  private sendMessage(payload: Record<string, unknown>) {
+    if (this.socket.readyState === WebSocket.OPEN) {
+      this.socket.send(JSON.stringify(payload));
     }
   }
 
@@ -139,6 +192,7 @@ export class Game {
             // Remove previous version if shape has ID (e.g. for updates/replace)
             this.existingShapes = this.existingShapes.filter(s => s.id !== parsedData.shape.id);
             this.existingShapes.push(parsedData.shape);
+            this.persistLocal();
             this.clearcanvas();
           }
         } else if (message.type === "undo") {
@@ -149,6 +203,7 @@ export class Game {
             // Fallback pop
             this.existingShapes.pop();
           }
+          this.persistLocal();
           this.clearcanvas();
         } else if (message.type === "cursor") {
           const { userId, x, y } = message;
@@ -396,7 +451,9 @@ export class Game {
       // Render Label name banner
       this.ctx.fillStyle = collaborator.color;
       this.ctx.font = `${Math.max(10 / this.scale, 8)}px sans-serif`;
-      const label = `Drawer #${userId.slice(0, 4)}`;
+      const label = userId.startsWith("guest-")
+        ? "Guest"
+        : `Drawer #${userId.slice(0, 4)}`;
       const labelWidth = this.ctx.measureText(label).width;
 
       this.ctx.fillRect(
@@ -416,12 +473,28 @@ export class Game {
   }
 
   public undo() {
-    this.socket.send(
-      JSON.stringify({
+    if (this.canPersist) {
+      // The server finds the last persisted shape for this user and removes it.
+      this.sendMessage({
         type: "undo",
         roomId: this.roomId,
-      })
-    );
+      });
+      return;
+    }
+
+    // Guests (and ephemeral rooms) can only undo their own local shapes.
+    const shapeId = this.localShapeIds.pop();
+    if (!shapeId) return;
+
+    this.existingShapes = this.existingShapes.filter((s) => s.id !== shapeId);
+    this.persistLocal();
+    this.clearcanvas();
+
+    this.sendMessage({
+      type: "undo",
+      roomId: this.roomId,
+      shapeId,
+    });
   }
 
   mouseDownHandler = (e: MouseEvent) => {
@@ -538,15 +611,15 @@ export class Game {
 
     if (shape) {
       this.existingShapes.push(shape);
-      this.socket.send(
-        JSON.stringify({
-          type: "chat",
-          message: JSON.stringify({
-            shape,
-          }),
-          roomId: this.roomId,
-        })
-      );
+      this.localShapeIds.push(shape.id);
+      this.persistLocal();
+      this.sendMessage({
+        type: "chat",
+        message: JSON.stringify({
+          shape,
+        }),
+        roomId: this.roomId,
+      });
     }
 
     this.clearcanvas();
@@ -559,14 +632,12 @@ export class Game {
     if (this.socket.readyState === WebSocket.OPEN) {
       const now = Date.now();
       if (now - this.lastCursorSend > 50) {
-        this.socket.send(
-          JSON.stringify({
-            type: "cursor",
-            x: world.x,
-            y: world.y,
-            roomId: this.roomId,
-          })
-        );
+        this.sendMessage({
+          type: "cursor",
+          x: world.x,
+          y: world.y,
+          roomId: this.roomId,
+        });
         this.lastCursorSend = now;
       }
     }
@@ -644,15 +715,15 @@ export class Game {
         };
 
         this.existingShapes.push(shape);
-        this.socket.send(
-          JSON.stringify({
-            type: "chat",
-            message: JSON.stringify({
-              shape,
-            }),
-            roomId: this.roomId,
-          })
-        );
+        this.localShapeIds.push(shape.id);
+        this.persistLocal();
+        this.sendMessage({
+          type: "chat",
+          message: JSON.stringify({
+            shape,
+          }),
+          roomId: this.roomId,
+        });
         this.clearcanvas();
       }
       cleanup();
